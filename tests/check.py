@@ -41,9 +41,47 @@ with TemporaryDirectory() as d:
         original=revised('a','Survey sites',before)
         edited=revised('b','Sites surveyed',after)
         report=Path(d,f'{n}.html')
-        result=subprocess.run([sys.executable,'compare.py',original,edited,'--expect-text','2','-o',report],capture_output=True)
+        result=subprocess.run([sys.executable,'compare.py',original,edited,'--expect-text','2' if review else '2#3,2#4','-o',report],capture_output=True)
         assert result.returncode==int(review),(before,after,result.returncode,result.stderr)
         page=report.read_text()
         assert '已声明改字' in page and '「Survey sites」 → 「Sites surveyed」' in page
         if review:
             assert '1 组页面需复核' in page and f'数字　「{before}」 → 「{after}」' in page
+
+# Reuse the browser examples, including actual image relationships and chart caches.
+import re
+examples=json.loads(Path('docs/cases.js').read_text().split('=',1)[1].rstrip(';\n'))
+with TemporaryDirectory() as d:
+    folder=Path(d)
+    for name,raw in examples.items():
+        (folder/name).with_suffix('.pptx').write_bytes(base64.b64decode(raw))
+    def verify(a,b,status,*terms,allow=None):
+        dest=folder/(b+'-result.html')
+        cmd=[sys.executable,'compare.py',folder/(a+'.pptx'),folder/(b+'.pptx'),'-o',dest]
+        if allow:cmd+=['--expect-text',allow]
+        result=subprocess.run(cmd,capture_output=True,text=True)
+        text=dest.read_text() if dest.exists() else result.stderr
+        assert result.returncode==status and all(term in text for term in terms),(a,b,result.returncode,result.stderr)
+        if dest.exists():dest.unlink()
+    def modify(a,b,part,fn):
+        with ZipFile(folder/(a+'.pptx')) as src,ZipFile(folder/(b+'.pptx'),'w') as out:
+            for key in src.namelist():
+                raw=src.read(key)
+                out.writestr(key,fn(raw) if key==part else raw)
+    for key in ('unit0','background0','cached0'):
+        verify(key,key,0,'未发现未声明变化')
+    verify('unit0','unit1',1,'已声明改字','单位：万元」 → 「单位：元','四季度快报」 → 「四季度简报',allow='1')
+    verify('background0','background1',1,'背景图片内容或编码变化')
+    verify('cached0','cached1',1,'Gross margin (%) · Q4 · 6.31 → 6.13')
+    modify('cached0','uncertain','ppt/charts/chart1.xml',lambda raw:re.sub(b'<c:numCache>.*?</c:numCache>',b'',raw,flags=re.S))
+    verify('uncertain','uncertain',1,'图表缓存缺失或不完整')
+    modify('unit0','wrong','ppt/slides/slide1.xml',lambda raw:raw.replace('应收账款'.encode(),'应付账款'.encode()))
+    verify('unit0','wrong',1,'应付账款',allow='1#2')
+    verify('unit0','wrong',0,'已声明改字',allow='1#4')
+    modify('unit0','subtitle','ppt/slides/slide1.xml',lambda raw:raw.replace('标题'.encode(),'副标题'.encode()))
+    modify('subtitle','legit','ppt/slides/slide1.xml',lambda raw:raw.replace('快报'.encode(),'简报'.encode()))
+    verify('subtitle','legit',0,'已声明改字',allow='1')
+    with ZipFile(folder/'cached0.pptx') as src,ZipFile(folder/'embedded.pptx','w') as out:
+        for key in src.namelist():out.writestr(key,src.read(key))
+        out.writestr('ppt/embeddings/book.xlsx',b'blocked')
+    verify('cached0','embedded',2,'未读取工作簿')

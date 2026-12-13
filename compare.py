@@ -65,6 +65,57 @@ def styling(node):
     return sha256(ET.tostring(node)).digest()
 
 
+C = '{http://schemas.openxmlformats.org/drawingml/2006/chart}'
+TITLE = re.compile(r'(?:标题|副标题|主标题|title|subtitle|heading|slide title)\s*\d*', re.I)
+SCOPE = re.compile(r'单位|范围|口径|币种|时段|期间|地区|区域|统计对象|^\s*(?:[百千万亿]*元|美元|%|‰)\s*$|\b(?:units?|scope|range|currency|period|region)\b', re.I)
+
+
+def chart_points(root):
+    # Key by the series and point index in the cache. Never follow a workbook.
+    points = {}
+    for series in root.iter(C+'ser'):
+        idx = series.find(C+'idx')
+        if idx is None or not idx.get('val'):
+            return None
+        title = series.findtext(C+'tx//'+C+'v')
+        cat, values = series.find(C+'cat'), series.find(C+'val')
+        if not title or cat is None or values is None:
+            return None
+        def read_points(container):
+            result = {}
+            for point in container.iter(C+'pt'):
+                key, val = point.get('idx'), point.findtext(C+'v')
+                if not key or not val or key in result:
+                    return None
+                result[key] = val
+            count = container.find('.//'+C+'ptCount')
+            if count is None or count.get('val') != str(len(result)):
+                return None
+            return result
+        labels, data = read_points(cat), read_points(values)
+        if not labels or not data or labels.keys() != data.keys():
+            return None
+        for i, val in data.items():
+            key = (idx.get('val'), i)
+            if key in points:
+                return None
+            points[key] = (title, labels[i], val)
+    return points or None
+
+
+def image_hashes(node, refs, z, media):
+    hashes = []
+    for blip in node.iter(A+'blip'):
+        path = refs.get(blip.get(R+'embed'))
+        if path not in media:
+            try:
+                media[path] = sha256(z.read(path)).digest() if path and z.getinfo(path).file_size else None
+            except KeyError:
+                media[path] = None
+        hashes.append(media[path])
+    return tuple(hashes)
+
+
 @dataclass
 class Shape:
     name: str
@@ -73,6 +124,8 @@ class Shape:
     text: str
     images: tuple
     style: bytes
+    heading: bool
+    chart: dict | None
 
 
 @dataclass
@@ -81,6 +134,7 @@ class Slide:
     sid: str
     parts: dict
     background: bytes
+    background_images: tuple
     layout: str
     hidden: bool
     warnings: list
@@ -91,7 +145,7 @@ class Slide:
 
     @property
     def signature(self):
-        return tuple((s.kind, s.text, s.box, s.images, s.style) for s in self.parts.values()), self.background
+        return tuple((s.kind, s.text, s.box, s.images, s.style) for s in self.parts.values()), self.background, self.background_images
 
 
 def read_slide(z, rels, key, n, sid, media):
@@ -109,8 +163,6 @@ def read_slide(z, rels, key, n, sid, media):
         if kind not in ('pic', 'sp', 'cxnSp', 'graphicFrame'):
             warnings.append('组合或特殊对象未解析')
             continue
-        if kind == 'graphicFrame':
-            warnings.append('表格、图表等仅检查外框和直接文字')
         meta = el.find('./*/'+P+'cNvPr')
         require(meta is not None, '缺少元素标识')
         ident = meta.attrib['id']
@@ -127,23 +179,31 @@ def read_slide(z, rels, key, n, sid, media):
         lines = [''.join('\n' if t.tag == A+'br' else t.text or ''
                          for t in para.iter() if t.tag in (A+'t', A+'br'))
                  for para in el.iter(A+'p')]
-        images = []
-        for blip in el.iter(A+'blip'):
-            path = refs.get(blip.get(R+'embed'))
-            if path not in media:
-                try:
-                    media[path] = sha256(z.read(path)).digest() if path and z.getinfo(path).file_size else None
-                except KeyError:
-                    media[path] = None
-            images.append(media[path])
+        images = image_hashes(el, refs, z, media)
         if kind == 'pic' and not images:
-            images.append(None)
+            images = (None,)
         if None in images:
             warnings.append(f'{name} 图片缺失或引用失效')
-        parts[ident] = Shape(name, kind, box, '\n'.join(lines), tuple(images), styling(el))
+        chart = None
+        if kind == 'graphicFrame':
+            link = el.find('.//'+C+'chart')
+            if link is None:
+                warnings.append('复杂对象仅检查外框和直接文字')
+            else:
+                path = refs.get(link.get(R+'id'))
+                if path and path.startswith('ppt/charts/') and path in z.namelist():
+                    chart = chart_points(xml(z,path))
+                if not chart:
+                    warnings.append(f'{name} 图表缓存缺失或不完整，无法核对数据')
+        ph = el.find('.//'+P+'ph')
+        heading = bool(TITLE.fullmatch(name) or (ph is not None and ph.get('type') in ('title','ctrTitle','subTitle')))
+        parts[ident] = Shape(name, kind, box, '\n'.join(lines), images, styling(el), heading, chart)
     bg = root.find(P+'cSld/'+P+'bg')
+    bg_images = image_hashes(bg, refs, z, media) if bg is not None else ()
+    if None in bg_images:
+        warnings.append('背景图片引用失效，无法核对')
     layout = next((v for v in refs.values() if v.startswith('ppt/slideLayouts/')), '')
-    return Slide(n, sid, parts, styling(bg) if bg is not None else b'', layout,
+    return Slide(n, sid, parts, styling(bg) if bg is not None else b'', bg_images, layout,
                  root.get('show', '1') in ('false', '0'), warnings)
 
 
@@ -156,7 +216,7 @@ def read_deck(path):
                 '文件过大或包含重复条目')
         require(not any(re.search('vba|activex|embeddings/', k, re.I) for k in keys)
                 and 'macroenabled' not in ET.tostring(xml(z, '[Content_Types].xml'),encoding='unicode').lower(),
-                '不支持宏、ActiveX 或嵌入对象')
+                '不支持宏、ActiveX 或嵌入对象（含 Excel），未读取工作簿')
         rels = relationships(z)
         main = 'ppt/presentation.xml'
         deck = xml(z, main)
@@ -230,6 +290,8 @@ def changes(a,b,moved,planned,sizes):
         issues.append('页面 ID 变化，已按内容配对，请核对页序')
     if a.hidden != b.hidden:
         issues.append('页面已隐藏' if b.hidden else '页面取消隐藏')
+    if a.background_images != b.background_images:
+        issues.append('背景图片内容或编码变化，未识别图中文字')
     if a.background != b.background:
         issues.append('页面背景定义有变化')
     if a.layout != b.layout:
@@ -240,7 +302,7 @@ def changes(a,b,moved,planned,sizes):
     for k in dict.fromkeys([*a.parts,*b.parts]):
         x, y = a.parts.get(k), b.parts.get(k)
         obj = x or y
-        prefix = location(obj.box,sizes[0 if x else 1])+' · '+obj.name+'　'
+        prefix = f'{(a or b).n}#{k} · '+location(obj.box,sizes[0 if x else 1])+' · '+obj.name+'　'
         start = len(issues)+len(expected)
         if not x or not y:
             kind = '图片' if obj.images else '元素'
@@ -248,11 +310,24 @@ def changes(a,b,moved,planned,sizes):
         else:
             if x.kind != y.kind:
                 issues.append(prefix+'元素类型变化')
+            if x.chart != y.chart:
+                before, after = x.chart or {}, y.chart or {}
+                for point in sorted(before.keys() | after.keys()):
+                    old, new = before.get(point), after.get(point)
+                    if old == new:
+                        continue
+                    if old and new and old[:2] == new[:2]:
+                        detail = f'{old[0]} · {old[1]} · {old[2]} → {new[2]}'
+                    else:
+                        detail = ' → '.join(' · '.join(v) if v else '—' for v in (old,new))
+                    issues.append(prefix+'图表缓存　'+detail)
             if x.text != y.text:
                 digits = quantities(x.text) != quantities(y.text)
                 numeric_change |= digits
-                is_expected = planned and not digits and x.kind==y.kind=='sp' and bool(x.text.strip() and y.text.strip())
-                message = prefix+('数字' if digits else '文字')+f'　「{x.text}」 → 「{y.text}」'
+                scope = any(SCOPE.search(v) for v in (x.name,y.name,x.text,y.text))
+                allowed = k in planned or ('' in planned and x.heading and y.heading)
+                is_expected = allowed and not (digits or scope) and x.kind==y.kind=='sp' and bool(x.text.strip() and y.text.strip())
+                message = prefix+('数字' if digits else '单位或范围' if scope else '文字')+f'　「{x.text}」 → 「{y.text}」'
                 (expected if is_expected else issues).append(message)
                 if x.box and x.box==y.box and sizes[0]==sizes[1]:
                     textboxes.append(x.box)
@@ -270,7 +345,7 @@ def changes(a,b,moved,planned,sizes):
                 issues.append(prefix+'样式或其他属性变化，需目视核对')
         if len(issues)+len(expected)>start:
             marks.add(k)
-    if planned and not expected and not numeric_change:
+    if planned and not expected and not numeric_change and not any('单位或范围　' in i for i in issues):
         issues.append('声明了改字，未找到可对应的文字替换')
     return issues,expected,marks,textboxes
 
@@ -394,7 +469,7 @@ def report(old,new,sizes,expect,images,names,shared_changed):
     total = 0
     for a,b in pairs:
         moved = a and b and any(c and d and (c.n-a.n)*(d.n-b.n)<0 for c,d in pairs)
-        planned = a and a.n in expect
+        planned = expect.get(a.n,set()) if a else set()
         issues,expected,marks,boxes = changes(a,b,moved,planned,sizes)
         if images:
             pics = [read_png(paths[s.n],size) if s else None
@@ -426,17 +501,17 @@ def report(old,new,sizes,expect,images,names,shared_changed):
     mode = ('已对照本地 PNG。红色标出需复核页的差异，绿色标出已声明的改字。改字框内的像素变化不单独判定为版式问题。'
             if images else '仅对照文件结构。下图为元素框示意，未核对实际渲染。图片只显示占位框，文字可能截短。')
     msg = '　'.join(alert)
-    declared = '、'.join(map(str,sorted(expect))) or '无'
+    declared = '、'.join(str(n)+('#'+key if key else '') for n in sorted(expect) for key in sorted(expect[n])) or '无'
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>幻灯片对照 · {headline}</title><style>{CSS}</style>
 <main id="top"><header><small>幻灯片对照　 /　 {esc(names[0])} ({len(old)} 页) → {esc(names[1])} ({len(new)} 页)</small>
-<h1>{headline}</h1><b>{msg}</b><p>计划改字的原页码　{declared}。数字变化仍需复核。{mode}</p>
+<h1>{headline}</h1><b>{msg}</b><p>计划改字　{declared}。单填页码仅限标题或副标题。数字、单位和范围变化仍需复核。{mode}</p>
 <nav>{''.join(r[1] for r in rows)}</nav>
 <small>优先展示需复核页。页面按内容和页面 ID 配对，重复页或重新生成的文件可能配错。结果不能替代 PowerPoint 实机检查。</small></header>
 {''.join(r[2] for r in sorted(rows,key=lambda r:not r[0]))}
-<footer>仅检查普通页面上的直接元素。母版、主题、动画、组合、图表数据和备注等未完整覆盖。声明页内的改字仍需逐条核对。　<a href="#top">回到页码</a></footer></main></html>"""
+<footer>仅检查普通页面上的直接元素。仅比较支持的图表缓存，不核实工作簿。母版、主题、动画、组合和备注等未完整覆盖。声明页内的改字仍需逐条核对。　<a href="#top">回到页码</a></footer></main></html>"""
     return page, bool(count or alert),headline
 
 
@@ -444,7 +519,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('before',type=Path)
     ap.add_argument('after',type=Path)
-    ap.add_argument('--expect-text',metavar='1,3',help='Original pages with expected wording edits. Numeric changes still require review.')
+    ap.add_argument('--expect-text',metavar='1,3#4',help='Expected title pages or page#object IDs. Numbers, units and scope still require review.')
     ap.add_argument('--png',nargs=2,metavar=('BEFORE_DIR','AFTER_DIR'),type=Path,help='Two sets of trusted local numbered PNGs')
     ap.add_argument('-o','--output',type=Path,default=Path('comparison.html'))
     args = ap.parse_args()
@@ -452,8 +527,13 @@ def main():
         require(args.output.suffix.lower()=='.html','输出文件应为新建的 .html')
         old,sz1,shared1 = read_deck(args.before)
         new,sz2,shared2 = read_deck(args.after)
-        expected = set(map(int,args.expect_text.split(','))) if args.expect_text is not None else set()
-        require(expected<=set(range(1,len(old)+1)), '预期页码超出原版范围')
+        expected = {}
+        for spec in args.expect_text.split(',') if args.expect_text is not None else []:
+            require(re.fullmatch(r'[1-9][0-9]*(?:#[0-9]+)?',spec.strip()),'请填写原页码或页码#对象编号')
+            page, _, key = spec.strip().partition('#')
+            n = int(page)
+            require(n<=len(old) and (not key or key in old[n-1].parts),'原页码或对象编号不存在')
+            expected.setdefault(n,set()).add(key)
         pngs = [png_set(d,s) for d,s in zip(args.png,(old,new))] if args.png else None
         page,flag,headline = report(old,new,(sz1,sz2),expected,pngs,(args.before.name,args.after.name),shared1!=shared2)
         with args.output.open('x',encoding='utf-8') as f:

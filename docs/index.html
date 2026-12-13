@@ -4,7 +4,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: blob: 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>叠看 · PPTX Compare</title><link rel="stylesheet" href="style.css">
-<script defer src="engine.js"></script><script defer src="demo.js"></script><script defer src="app.js"></script>
+<script defer src="engine.js"></script><script defer src="demo.js"></script><script defer src="cases.js"></script><script defer src="app.js"></script>
 </head><body>
 <header><div class="shell bar">
 <h1><svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect x="2" y="4" width="22" height="20" rx="4" fill="#193c39"/><rect x="10" y="10" width="22" height="20" rx="4" fill="#ff603e"/><path d="M10 14a4 4 0 0 1 4-4h10v10a4 4 0 0 1-4 4H10z" fill="#ffd0a5"/></svg><span data-en="PPTX Compare" data-zh="叠看"></span><small data-zh="PPTX Compare" data-en=""></small></h1>
@@ -26,7 +26,7 @@
 <div class="options"><label><span data-zh="预计改字的原页码" data-en="Original pages with text edits"></span> <input id="expect" placeholder="1, 3" size="10" autocomplete="off"></label>
 <button id="apply" data-zh="更新" data-en="Apply"></button><button id="addA"></button><button id="addB"></button><button id="detach" data-zh="移除导出图" data-en="Detach exports"></button></div>
 <input hidden type="file" id="picsA" accept=".png,.jpg,.jpeg,.webp" multiple><input hidden type="file" id="picsB" accept=".png,.jpg,.jpeg,.webp" multiple>
-<p data-zh="标记只适用于普通文字。数字、正负号、比例或金额变化仍需复核。导出图需同一环境、同一分辨率，从 1 连续编号，含隐藏页。请确认图片与文件版本一致。" data-en="Expected edits cover wording only. Changes in numbers, signs, rates or amounts still need review. Export all pages including hidden ones at the same resolution. Number files from 1. Check the versions yourself."></p>
+<p data-zh="填 1 仅允许第 1 页标题和副标题改字。其他文本框请填变化旁的编号，如 1#3。数字、单位和范围仍需复核。导出图需同一环境、同一分辨率，从 1 连续编号，含隐藏页。请确认图片与文件版本一致。" data-en="Enter 1 for slide 1 titles and subtitles, or 1#3 for a specific text box. Check numbers, units and scope separately. Export all pages including hidden ones at the same resolution. Number files from 1. Check the versions yourself."></p>
 </details>
 <div id="notice" role="status" hidden></div>
 <div id="review" hidden>
@@ -50,6 +50,9 @@
 </div></div>
 <footer><p data-zh="PPTX 为结构示意，文字、图片和版式可能与 PowerPoint 不同。母版、图表、组合和动画需另查。配对可能有误，交付前请用原软件复核。" data-en="PPTX previews approximate text, images and layout. Check masters, charts, groups and animation separately. Page matches may be imperfect. Verify in PowerPoint before delivery."></p>
 <p data-zh="本页不上传所选文件，不运行宏。支持 PPTX（每份 64 MB、120 页以内）及 PNG、JPEG、WebP。暂不支持 PDF。清空或关闭页面即可结束。" data-en="No file uploads or macros. Supports PPTX (64 MB, 120 slides each), PNG, JPEG and WebP. No PDF support. Clear or close when done."></p>
+<a href="?case=unit" data-zh="标题改了，单位也变了 ↗" data-en="Title and unit edits ↗"></a>
+<a href="?case=background" data-zh="同名背景图 ↗" data-en="Background replacement ↗"></a>
+<a href="?case=cached" data-zh="图表缓存 ↗" data-en="Cached series ↗"></a>
 <a href="example.html" data-zh="查看完整示例报告 ↗" data-en="Full example report ↗"></a>
 <a href="https://github.com/daijx-ai/pptx-compare" rel="noreferrer">GitHub ↗</a></footer>
 <noscript>需要启用 JavaScript。Please enable JavaScript.</noscript></main></body></html>

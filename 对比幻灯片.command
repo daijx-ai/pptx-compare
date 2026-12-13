@@ -43,7 +43,7 @@ edited=$(choose_pptx "第二步　原版为「${original:t}」。请选择修改
 
 pages=$(command osascript - "${original:t}" "${edited:t}" <<'APPLESCRIPT'
 on run argv
-    set summaryText to "原版　" & (item 1 of argv) & return & "改版　" & (item 2 of argv) & return & return & "本次检查文字、页序、图片和元素位置。示意图不代表实际渲染。报告保存在改版旁。" & return & return & "预计改字的原页码（选填，例如 1,3）。数字变化仍需复核。"
+    set summaryText to "原版　" & (item 1 of argv) & return & "改版　" & (item 2 of argv) & return & return & "本次检查文字、页序、图片和元素位置。示意图不代表实际渲染。报告保存在改版旁。" & return & return & "选填原页码（仅标题和副标题），或指定文本框（如 1#3）。数字、单位和范围变化仍需复核。"
     try
         set reply to display dialog summaryText default answer "" with title "幻灯片对照" buttons {"取消", "开始对比"} default button "开始对比" cancel button "取消"
         return "OK:" & (text returned of reply)
@@ -59,7 +59,7 @@ pages=${pages#OK:}
 pages=${pages//，/,}
 args=()
 if [[ -n "${pages//[[:space:]]/}" ]]; then
-    [[ "$pages" =~ '^[[:space:]]*[1-9][0-9]*[[:space:]]*(,[[:space:]]*[1-9][0-9]*[[:space:]]*)*$' ]] || fail "请用逗号隔开原版页码，例如 1,3。未生成报告。"
+    [[ "$pages" =~ '^[[:space:]]*[1-9][0-9]*(#[0-9]+)?[[:space:]]*(,[[:space:]]*[1-9][0-9]*(#[0-9]+)?[[:space:]]*)*$' ]] || fail "请用逗号隔开原版页码，例如 1,3。未生成报告。"
     args=(--expect-text "$pages")
 fi
 
