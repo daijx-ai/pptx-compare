@@ -1,0 +1,21 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Type-check browser scripts
+        run: npx --yes --package typescript@5.9.3 tsc --allowJs --checkJs --noEmit --target es2022 docs/*.js
+      - name: Test page alignment, images, downloads and CLI
+        run: |
+          node tests/check.cjs
+          python3 tests/check.py
