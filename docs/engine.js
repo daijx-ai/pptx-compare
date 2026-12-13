@@ -67,6 +67,29 @@ const one=(node,tag)=>node?.getElementsByTagNameNS("*",tag)[0];
 const attr=(el,key)=>el?.getAttribute(key)??"";
 const relAttr=(el,key)=>Array.from(el?.attributes||[]).find(a=>a.localName===key && a.namespaceURI)?.value;
 const rgb=node=>{const v=attr(one(node,"srgbClr"),"val");return /^[0-9a-f]{6}$/i.test(v)?"#"+v:"";};
+function chartPoints(root){
+  const points=new Map();
+  function read(container){
+    const entries=new Map();
+    for(const point of allTags(container,"pt")){
+      const index=attr(point,"idx"),value=one(point,"v")?.textContent;
+      if(!index||!value||entries.has(index))return null;
+      entries.set(index,value);
+    }
+    return entries.size && String(entries.size)===attr(one(container,"ptCount"),"val")?entries:null;
+  }
+  for(const series of allTags(root,"ser")){
+    const id=attr(one(series,"idx"),"val"),title=one(one(series,"tx"),"v")?.textContent;
+    const labels=read(one(series,"cat")),values=read(one(series,"val"));
+    if(!id||!title||!labels||!values||labels.size!==values.size)return null;
+    for(const [index,value] of values){
+      const key=id+":"+index;
+      if(!labels.has(index)||points.has(key))return null;
+      points.set(key,[title,labels.get(index),value]);
+    }
+  }
+  return points.size?points:null;
+}
 async function parseSlides(file) {
   const zip=await archive(file),rels=new Map(),media=new Map();
   await zip.xml("[Content_Types].xml");
@@ -80,6 +103,18 @@ async function parseSlides(file) {
       table.set(id,new URL(v,"https://package.invalid/"+folder).pathname.slice(1).split("/").map(decodeURIComponent).join("/"));
     }
     rels.set(path.replace("_rels/","").slice(0,-5),table);
+  }
+  async function loadImage(path,warnings){
+    if(!path||!zip.entries.get(path)?.size){warnings.add("broken");return null;}
+    if(!media.has(path)){
+      const bytes=await zip.read(path);
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).join(".");
+      const type=bytes[0]===137&&bytes[1]===80?"image/png":bytes[0]===255&&bytes[1]===216?"image/jpeg":"";
+      media.set(path,{hash,blob:type?new Blob([bytes],{type}):null});
+    }
+    const m=media.get(path);
+    if(!m.blob)warnings.add("complex");
+    return m;
   }
   const main="ppt/presentation.xml", root=await zip.xml(main), size=one(root,"sldSz");
   const width=+attr(size,"cx"), height=+attr(size,"cy"), list=allTags(one(root,"sldIdLst"),"sldId");
@@ -97,7 +132,16 @@ async function parseSlides(file) {
       const kind=item.localName;
       if(["nvGrpSpPr","grpSpPr","extLst"].includes(kind))continue;
       if(!["sp","pic","cxnSp","graphicFrame"].includes(kind)){warnings.add("complex");continue;}
-      if(kind==="graphicFrame")warnings.add("complex");
+      let chart=null;
+      if(kind==="graphicFrame"){
+        const link=one(item,"chart");
+        if(!link)warnings.add("complex");
+        else{
+          const target=rels.get(part)?.get(relAttr(link,"id"));
+          if(target?.startsWith("ppt/charts/")&&zip.entries.has(target))chart=chartPoints(await zip.xml(target));
+          if(!chart)warnings.add("noCache");
+        }
+      }
       const label=one(item,"cNvPr"),key=attr(label,"id");
       check(key && !parts.has(key) && parts.size<1000);
       const transform=one(item,"xfrm"), off=one(transform,"off"),ext=one(transform,"ext");
@@ -105,20 +149,10 @@ async function parseSlides(file) {
       if(!box || !box.every(Number.isFinite)){warnings.add("inherited");}
       const text=allTags(item,"p").map(p=>allTags(p,"t").map(t=>t.textContent).join("")).join("\n");
       const blip=one(item,"blip"), path=rels.get(part)?.get(relAttr(blip,"embed"));
-      let image=null,digest="";
-      if(blip||kind==="pic"){
-        if(!path || !zip.entries.get(path)?.size) warnings.add("broken");
-        else{
-          if(!media.has(path)){
-            const bytes=await zip.read(path);
-            const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).join(".");
-            const type=bytes[0]===137&&bytes[1]===80?"image/png":bytes[0]===255&&bytes[1]===216?"image/jpeg":"";
-            media.set(path,{hash,blob:type?new Blob([bytes],{type}):null});
-          }
-          const m=media.get(path); digest=m.hash; image=m.blob;
-          if(!image)warnings.add("complex");
-        }
-      }
+      const m=blip||kind==="pic"?await loadImage(path,warnings):null;
+      const image=m?.blob||null,digest=m?.hash||"";
+      const heading=["title","ctrTitle","subTitle"].includes(attr(one(item,"ph"),"type"))||
+        /^(?:标题|副标题|主标题|title|subtitle|heading|slide title)\s*\d*$/i.test(attr(label,"name"));
       const run=one(item,"rPr");
       const font=+attr(run,"sz")*127||height/24, bold=attr(run,"b")==="1";
       const ink=rgb(run), fill=rgb(one(one(item,"spPr"),"solidFill"));
@@ -126,11 +160,15 @@ async function parseSlides(file) {
       if(off) for(const k of ["x","y"])off.removeAttribute(k);
       if(ext) for(const k of ["cx","cy"])ext.removeAttribute(k);
       if(blip)for(const a of Array.from(blip.attributes))if(a.localName==="embed")blip.removeAttributeNode(a);
-      parts.set(key,{kind,name:attr(label,"name")||key,box,text,image,digest,font,bold,ink,fill,
+      parts.set(key,{kind,chart,heading,name:attr(label,"name")||key,box,text,image,digest,font,bold,ink,fill,
         style:new XMLSerializer().serializeToString(item)});
     }
-    const bg=one(slide,"bg");
-    slides.push({id,n:slides.length+1,width,height,parts,warnings:[...warnings],bg:rgb(bg),
+    const bg=one(slide,"bg"), bgImages=[];
+    for(const link of allTags(bg,"blip")){
+      bgImages.push(await loadImage(rels.get(part)?.get(relAttr(link,"embed")),warnings));
+    }
+    if(bgImages.length>1)warnings.add("complex");
+    slides.push({id,bgImage:bgImages[0]?.blob,bgHashes:bgImages.map(m=>m?.hash||""),n:slides.length+1,width,height,parts,warnings:[...warnings],bg:rgb(bg),
       backdrop:bg?new XMLSerializer().serializeToString(bg):"",hidden:["false","0"].includes(attr(slide,"show"))});
   }
   return slides;
@@ -165,6 +203,7 @@ function quantities(value){
   return (value.normalize("NFKC").match(pattern)||[]).map(s=>s.replace(/\s+/g,""));
 }
 
+const scopePattern=/单位|范围|口径|币种|时段|期间|地区|区域|统计对象|^\s*(?:[百千万亿]*元|美元|%|‰)\s*$|\b(?:units?|scope|range|currency|period|region)\b/i;
 function comparePage({a,b,moved},expected){
   const changes=[];
   function add(type,detail="",key="",planned=false){changes.push({type,detail,key,planned});}
@@ -173,6 +212,7 @@ function comparePage({a,b,moved},expected){
   if(a.id!==b.id)add("identity");
   if(a.hidden!==b.hidden)add("hidden");
   if(a.width!==b.width||a.height!==b.height)add("canvas");
+  if(JSON.stringify(a.bgHashes)!==JSON.stringify(b.bgHashes))add("bgImage");
   if(a.backdrop!==b.backdrop)add("background",a.bg&&b.bg?a.bg+" → "+b.bg:"");
   for(const type of new Set([...a.warnings,...b.warnings]))add(type);
   const order=(x,y)=>[...x.parts.keys()].filter(k=>y.parts.has(k)).join(",");
@@ -184,10 +224,22 @@ function comparePage({a,b,moved},expected){
       const o=p||q;
       add(o.kind==="pic"?(p?"lost":"newImage"):(p?"lostItem":"newItem"),o.text||o.name,key);continue;
     }
+    if(p.chart||q.chart){
+      const old=p.chart||new Map(),fresh=q.chart||new Map();
+      for(const point of new Set([...old.keys(),...fresh.keys()])){
+        const x=old.get(point),y=fresh.get(point);
+        if(JSON.stringify(x)===JSON.stringify(y))continue;
+        const detail=x&&y&&x[0]===y[0]&&x[1]===y[1]?x.join(" · ")+" → "+y[2]:
+          (x?.join(" · ")||"—")+" → "+(y?.join(" · ")||"—");
+        add("chart",detail,key);
+      }
+    }
     if(p.text!==q.text){
       const numeric=JSON.stringify(quantities(p.text))!==JSON.stringify(quantities(q.text));
-      add(numeric?"number":"text",p.text+" → "+q.text,key,
-        !numeric&&expected.has(a.n)&&p.kind==="sp"&&q.kind==="sp"&&!!p.text.trim()&&!!q.text.trim());
+      const scope=[p.name,q.name,p.text,q.text].some(v=>scopePattern.test(v));
+      const allowed=expected.has(a.n+"#"+key)||(expected.has(a.n)&&!!p.heading&&!!q.heading);
+      add(numeric?"number":scope?"scope":"text",p.text+" → "+q.text,key,
+        !numeric&&!scope&&allowed&&p.kind==="sp"&&q.kind==="sp"&&!!p.text.trim()&&!!q.text.trim());
     }
     if(p.digest!==q.digest)add(!q.digest?"lost":!p.digest?"newImage":"image",p.name,key);
     if(p.box&&q.box){
@@ -197,7 +249,7 @@ function comparePage({a,b,moved},expected){
     }else if(p.box!==q.box)add("position",p.name,key);
     if(p.style!==q.style)add("style",p.name,key);
   }
-  if(expected.has(a.n)&&!changes.some(x=>x.planned||x.type==="number"))add("noText");
+  if([...expected].some(n=>n===a.n||String(n).startsWith(a.n+"#"))&&!changes.some(x=>x.planned||["number","scope"].includes(x.type)))add("noText");
   return changes;
 }
 

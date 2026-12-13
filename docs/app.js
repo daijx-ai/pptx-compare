@@ -6,10 +6,10 @@ const t=(zh,english)=>en?english:zh;
 const words={
   invalid:["无法读取，请选两份有效的 PPTX，或两张 PNG、JPEG、WebP 图片。","Choose two valid PPTX files or two PNG, JPEG or WebP images."],
   large:["文件太大或页数超限，请缩小文件后重试。","Size or page limit exceeded. Try smaller files."],
-  unsafe:["不支持外链、宏或嵌入对象，已停止读取。","External links, macros or embedded objects are unsupported. Reading stopped."],
+  unsafe:["不支持外链、宏或嵌入对象（含 Excel），已停止读取。","External links, macros or embedded objects including Excel are unsupported. Reading stopped."],
   browser:["请使用支持原生解压的新版浏览器。","Please use a current browser with native decompression."],
   pair:["请选择相同类型的两个文件，暂不支持 PDF。","Choose the same type on both sides. PDF is not supported."],
-  pages:["请填写有效的原页码，用逗号隔开。","Enter valid original page numbers separated by commas."],
+  pages:["请填写原页码或页码#对象编号，用逗号隔开。","Use a valid page or page#object ID, separated by commas."],
   photos:["每版导出图需覆盖所有页，文件名末尾从 1 连续编号。","Supply every page in each set. End file names with consecutive numbers from 1."],
   sizes:["图像尺寸不同，未做像素比较。","Different pixel dimensions. Pixel comparison skipped."],
   missing:["再选另一版即可开始对比。","Select the other version to compare."],
@@ -21,6 +21,9 @@ const words={
   complex:["复杂对象需另查","Check complex objects"],inherited:["坐标未解析","Unknown coordinates"],
   broken:["图片引用失效","Missing image data"],layers:["叠放顺序","Layer order"],lost:["图片丢失","Missing image"],
   newImage:["新增图片","New image"],lostItem:["元素移除","Removed element"],newItem:["新增元素","New element"],
+  scope:["单位或范围","Unit or scope"],chart:["图表缓存","Chart cache"],
+  bgImage:["背景图片内容或编码变化，未识别图中文字","Background image bytes changed · no OCR"],
+  noCache:["图表缓存缺失或不完整，无法核对数据","Missing or incomplete chart cache"],
   number:["数字变化","Number"],text:["文字变化","Text"],image:["图片替换或重编码","Image or encoding"],
   move:["位置偏移","Moved"],resize:["尺寸变化","Resized"],style:["样式或属性","Style or attributes"],
   position:["坐标变化","Position"],noText:["未找到预计改字","Expected edits missing"],
@@ -76,6 +79,10 @@ async function draw(slide,photo,w,h){
     check(Math.abs((bitmap.width/bitmap.height)/(slide.width/slide.height)-1)<.015,"photos");
     g.drawImage(bitmap,0,0,w,h);bitmap.close();return c;
   }
+  if(slide.bgImage){
+    const bg=await raster(slide.bgImage);
+    g.drawImage(bg,0,0,w,h);bg.close();
+  }
   for(const p of slide.parts.values()){
     if(!p.box)continue;
     const [x,y,cx,cy]=p.box.map((n,i)=>n*(i%2?h/slide.height:w/slide.width));
@@ -86,6 +93,12 @@ async function draw(slide,photo,w,h){
       try{const b=await raster(p.image);g.drawImage(b,x,y,cx,cy);b.close();}
       catch{g.fillStyle="#dfdbd1";g.fillRect(x,y,cx,cy);p.failed=true;}
     }else if(!p.fill&&!p.text){g.fillStyle="#e0e8e8";g.fillRect(x,y,cx,cy);}
+    if(p.chart){
+      const lines=[...p.chart.values()].map(values=>values.join("    ·    "));
+      const size=Math.max(12,Math.min(cx/24,cy/(lines.length+1)*.75,30));
+      g.fillStyle="#213936";g.font=size+"px system-ui";
+      lines.forEach((v,i)=>g.fillText(v,x+8,y+(i+1)*size*1.4,cx-16));
+    }
     if(p.text){
       const lines=p.text.split("\n"),size=Math.max(9,Math.min(p.font*w/slide.width,cy/lines.length*.9));
       g.font=(p.bold?"700 ":"")+size+"px Arial, sans-serif";
@@ -111,7 +124,7 @@ async function renderPair(r,measure=false){
   const g=ctx(delta);
   if(r.real&&a&&b&&!r.unequal){
     const mask=g.createImageData(w,h),skip=new Uint8Array(w*h);
-    for(const c of r.changes.filter(c=>["text","number"].includes(c.type))){
+    for(const c of r.changes.filter(c=>["text","number","scope"].includes(c.type))){
       const box=a.parts.get(c.key)?.box;
       if(box&&JSON.stringify(box)===JSON.stringify(b.parts.get(c.key)?.box)){
         const [x,y,dx,dy]=box.map((v,i)=>v*(i%2?h/a.height:w/a.width));
@@ -125,14 +138,14 @@ async function renderPair(r,measure=false){
       r.percent=(changed*100/(w*h)).toFixed(2)+"%";
       if(extra>=Math.max(24,w*h*.0005))r.changes.push({type:"pixels",detail:(extra*100/(w*h)).toFixed(2)+"%"});
       else if(extra&&!r.changes.length)r.changes.push({type:"subpixel",detail:r.percent});
-      if(!changed&&r.changes.some(c=>["text","number"].includes(c.type)))r.changes.push({type:"mismatch"});
+      if(!changed&&r.changes.some(c=>["text","number","scope"].includes(c.type)))r.changes.push({type:"mismatch"});
     }
   }else{
     g.globalAlpha=.58;g.drawImage(b?right:left,0,0);g.globalAlpha=1;
     for(const change of r.changes){
       const color=change.planned?"#07855c":"#ee472b";
       if(change.key){mark(g,a,change.key,color,true);mark(g,b,change.key,color);}
-      else if(["background","canvas","added","removed"].includes(change.type)){
+      else if(["background","bgImage","canvas","added","removed"].includes(change.type)){
         g.lineWidth=12;g.strokeStyle=color;g.strokeRect(0,0,w,h);
       }
     }
@@ -172,8 +185,14 @@ async function compare(){
     }
     check(!!sets[0].length===!!sets[1].length,"photos");
     const text=imageOnly?"":el("expect").value.trim();
-    const expected=new Set(text?text.split(/[,，]/).map(Number):[]);
-    check([...expected].every(n=>Number.isInteger(n)&&n>0&&n<=decks[0].length),"pages");
+    const expected=new Set();
+    for(const raw of text?text.split(/[,，]/):[]){
+      const spec=raw.trim();
+      check(/^[1-9][0-9]*(?:#[0-9]+)?$/.test(spec),"pages");
+      const [page,key]=spec.split("#"), slide=decks[0][+page-1];
+      check(slide&&(!key||slide.parts.has(key)),"pages");
+      expected.add(key?spec:Number(page));
+    }
     const result=matchPages(decks[0],decks[1]);
     for(const r of /** @type {any[]} */ (result)){
       r.changes=comparePage(r,expected);
@@ -189,7 +208,8 @@ async function compare(){
       if(token!==version)return;
     }
     rows=result;selected=Math.max(0,rows.findIndex(r=>r.changes.some(c=>!c.planned)));
-    if(demoMode&&el("expect").value==="1")selected=3;
+    if(demoMode&&rows.length===5&&el("expect").value==="1")selected=3;
+    if(demoMode&&exampleKey==="unit")focusKey=rows[selected].changes.find(c=>c.type==="scope")?.key||"";
     message("");await show();revealPage();
   }catch(err){if(token===version)message(words[err.message]?err.message:"invalid");}
 }
@@ -199,13 +219,13 @@ function rail(){
   el("pages").replaceChildren();
   for(const i of visible()){
     const r=rows[i],btn=document.createElement("button"),sm=document.createElement("small"),label=document.createElement("strong"),tag=document.createElement("span");
-    const c=r.changes.find(x=>x.type==="number")||r.changes.find(x=>!x.planned&&x.type!=="order")||r.changes[0];
+    const c=r.changes.find(x=>["scope","number","chart","bgImage"].includes(x.type))||r.changes.find(x=>!x.planned&&x.type!=="order")||r.changes[0];
     btn.setAttribute("aria-current",String(selected===i));
     sm.textContent=t("页 ","Slide ")+titleOf(r);
     tag.textContent=r.moved&&c?.type!=="number"?word("order"):c?word(c.planned?"planned":c.type):"—";
     if(!c||c.planned)btn.className="planned";
-    if(c&&!r.moved&&!c.planned&&!["text","number"].includes(c.type))tag.textContent=t("待核对","Review");
-    label.textContent=c?["text","number"].includes(c.type)?c.detail:
+    if(c&&!r.moved&&!c.planned&&!["text","number","scope"].includes(c.type))tag.textContent=t("待核对","Review");
+    label.textContent=c?["text","number","scope","chart"].includes(c.type)?c.detail:
       [...new Set(r.changes.filter(x=>x.type!=="order"&&x.type!=="pixels").map(x=>word(x.type)))].join(" · ")||word(c.type):word("none");
     sm.append(tag);btn.append(sm,label);btn.onclick=()=>selectPage(i);el("pages").append(btn);
   }
@@ -222,8 +242,9 @@ async function show(){
     const btn=document.createElement("button"),label=document.createElement("b");
     label.textContent=word(c.planned?"planned":c.type);
     if(c.planned)btn.className="planned";
-    if(c.type==="number")btn.className="numeric";
-    btn.append(label,document.createTextNode(c.detail||""));
+    if(["scope","number","chart","bgImage"].includes(c.type))btn.className="numeric";
+    const id=c.key&&(!demoMode||exampleKey)&&r.a?.parts.has(c.key)?r.a.n+"#"+c.key+"  ":"";
+    btn.append(label,document.createTextNode(id+(c.detail||"")));
     btn.disabled=!c.key;
     btn.setAttribute("aria-pressed",String(!!c.key&&focusKey===c.key));
     btn.onclick=()=>{focusKey=focusKey===c.key?"":c.key;setMode("side");show();};
@@ -231,6 +252,9 @@ async function show(){
   }
   if(!r.changes.length)box.textContent=word("none");
   el("approx").hidden=r.real;
+  el("approx").textContent=[r.a,r.b].some(s=>s&&[...s.parts.values()].some(p=>p.chart))?
+    t("结构示意 · 图表仅列缓存值，未核实工作簿","Layout preview · cached values only, workbook unverified"):
+    t("结构示意 · 非 PowerPoint 实际画面","Approximate layout · not a PowerPoint rendering");
   el("kind").textContent=r.real?t("图片预览","Image preview"):t("结构示意","Structure preview");
   el("source").textContent=(demoMode?t("合成示例 · ","Demo · "):"")+(r.real?
     imageOnly?t("原图对照","Image comparison"):t("导出图对照","Slide exports"):
@@ -310,7 +334,7 @@ el("detach").onclick=()=>{pictures=[[],[]];compare();};
 el("apply").onclick=()=>compare();
 el("expect").onkeydown=e=>{if(e.key==="Enter")compare();};
 el("swap").onclick=()=>{files.reverse();pictures.reverse();el("expect").value="";demoMode=false;compare();};
-el("demo").onclick=demo;el("clear").onclick=()=>{reset();compare();};
+el("clear").onclick=()=>{reset();compare();};
 el("lang").onclick=()=>{en=!en;refresh();if(rows.length&&!notice)show();};
 el("only").onchange=()=>{
   const list=visible();
@@ -336,4 +360,14 @@ document.onkeydown=e=>{
   if(e.target instanceof HTMLInputElement||e.altKey||e.metaKey||e.ctrlKey)return;
   if(e.key==="ArrowLeft")step(-1);if(e.key==="ArrowRight")step(1);
 };
-demo();
+const exampleKey=new URLSearchParams(location.search).get("case");
+function startExample(){
+if(["unit","background","cached"].includes(exampleKey)){
+  reset();demoMode=true;
+  files=[0,1].map(i=>new File([Uint8Array.from(atob(checkCases[exampleKey+i]),c=>c.charCodeAt(0))],exampleKey+i+".pptx"));
+  if(exampleKey==="unit")el("expect").value="1";
+  setMode("side");compare();
+}else demo();
+}
+el("demo").onclick=startExample;
+startExample();
