@@ -33,3 +33,22 @@ assert.equal(pixelDiff([0,0,0,255],[255,0,0,255],[],new Uint8Array([1])).extra,0
  await assert.rejects(archive(new Blob(["invalid"])));
  console.log("Page alignment, intended edits, visual changes and archive tests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Planned title edits must never exempt the KPI in a second text box.
+const withKpi=(title,kpi)=>{
+  const s=slide(1,1,title);
+  s.parts.set("kpi",{...s.parts.get("t"),text:kpi});
+  return s;
+};
+for(const [from,to,requiresReview] of JSON.parse(fs.readFileSync("tests/quantities.json","utf8"))){
+  const edits=comparePage({a:withKpi("Survey sites",from),b:withKpi("Sites surveyed",to)},expected);
+  assert.equal(edits.find(e=>e.key==="t").planned,true);
+  assert.equal(edits.length,2);
+  const kpi=edits.find(e=>e.key==="kpi");
+  assert.equal(kpi.planned,!requiresReview,from+" → "+to);
+  assert.equal(kpi.type,requiresReview?"number":"text");
+}
+const numberOnly=comparePage({a:slide(1,1,"+8%"),b:slide(1,1,"-8%")},expected);
+assert.equal(numberOnly.length,1);
+assert.equal(numberOnly[0].type,"number");
+assert(!numberOnly[0].planned);

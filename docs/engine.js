@@ -159,6 +159,12 @@ function matchPages(left,right){
   return rows;
 }
 
+// Keep signs and separators. tests/quantities.json exercises both implementations.
+function quantities(value){
+  const pattern=/(?:(?:[+±−(–-]|(?:[¥$€£₩₹₽¢₫₺₿]|US\$|HK\$|USD|CNY|RMB|EUR|GBP|JPY|HKD|CAD|AUD|人民币|美元|欧元|港币|日元|英镑))\s*){0,3}(?:\p{Nd}+(?:[.,:\/]\p{Nd}+)*|[.,]\p{Nd}+)(?:[eE][+−-]?\p{Nd}+)?(?:\s*(?:[%‰‱]|个百分点|万亿|百万|千万|千|万|亿|[kmb](?![a-z])|元|块|(?:[¥$€£₩₹₽¢₫₺₿]|US\$|HK\$|USD|CNY|RMB|EUR|GBP|JPY|HKD|CAD|AUD|人民币|美元|欧元|港币|日元|英镑))){0,3}/giu;
+  return (value.normalize("NFKC").match(pattern)||[]).map(s=>s.replace(/\s+/g,""));
+}
+
 function comparePage({a,b,moved},expected){
   const changes=[];
   function add(type,detail="",key="",planned=false){changes.push({type,detail,key,planned});}
@@ -179,9 +185,9 @@ function comparePage({a,b,moved},expected){
       add(o.kind==="pic"?(p?"lost":"newImage"):(p?"lostItem":"newItem"),o.text||o.name,key);continue;
     }
     if(p.text!==q.text){
-      const numbers=s=>JSON.stringify(s.match(/\d+/g));
-      add(numbers(p.text)!==numbers(q.text)?"number":"text",p.text+" → "+q.text,key,
-        expected.has(a.n)&&p.kind==="sp"&&q.kind==="sp"&&!!p.text.trim()&&!!q.text.trim());
+      const numeric=JSON.stringify(quantities(p.text))!==JSON.stringify(quantities(q.text));
+      add(numeric?"number":"text",p.text+" → "+q.text,key,
+        !numeric&&expected.has(a.n)&&p.kind==="sp"&&q.kind==="sp"&&!!p.text.trim()&&!!q.text.trim());
     }
     if(p.digest!==q.digest)add(!q.digest?"lost":!p.digest?"newImage":"image",p.name,key);
     if(p.box&&q.box){
@@ -191,7 +197,7 @@ function comparePage({a,b,moved},expected){
     }else if(p.box!==q.box)add("position",p.name,key);
     if(p.style!==q.style)add("style",p.name,key);
   }
-  if(expected.has(a.n)&&!changes.some(x=>x.planned))add("noText");
+  if(expected.has(a.n)&&!changes.some(x=>x.planned||x.type==="number"))add("noText");
   return changes;
 }
 

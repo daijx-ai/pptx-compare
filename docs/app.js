@@ -199,10 +199,10 @@ function rail(){
   el("pages").replaceChildren();
   for(const i of visible()){
     const r=rows[i],btn=document.createElement("button"),sm=document.createElement("small"),label=document.createElement("strong"),tag=document.createElement("span");
-    const c=r.changes.find(x=>!x.planned&&x.type!=="order")||r.changes[0];
+    const c=r.changes.find(x=>x.type==="number")||r.changes.find(x=>!x.planned&&x.type!=="order")||r.changes[0];
     btn.setAttribute("aria-current",String(selected===i));
     sm.textContent=t("页 ","Slide ")+titleOf(r);
-    tag.textContent=r.moved?word("order"):c?word(c.planned?"planned":c.type):"—";
+    tag.textContent=r.moved&&c?.type!=="number"?word("order"):c?word(c.planned?"planned":c.type):"—";
     if(!c||c.planned)btn.className="planned";
     if(c&&!r.moved&&!c.planned&&!["text","number"].includes(c.type))tag.textContent=t("待核对","Review");
     label.textContent=c?["text","number"].includes(c.type)?c.detail:
@@ -222,6 +222,7 @@ async function show(){
     const btn=document.createElement("button"),label=document.createElement("b");
     label.textContent=word(c.planned?"planned":c.type);
     if(c.planned)btn.className="planned";
+    if(c.type==="number")btn.className="numeric";
     btn.append(label,document.createTextNode(c.detail||""));
     btn.disabled=!c.key;
     btn.setAttribute("aria-pressed",String(!!c.key&&focusKey===c.key));
@@ -229,6 +230,7 @@ async function show(){
     box.append(btn);
   }
   if(!r.changes.length)box.textContent=word("none");
+  el("approx").hidden=r.real;
   el("kind").textContent=r.real?t("图片预览","Image preview"):t("结构示意","Structure preview");
   el("source").textContent=(demoMode?t("合成示例 · ","Demo · "):"")+(r.real?
     imageOnly?t("原图对照","Image comparison"):t("导出图对照","Slide exports"):
