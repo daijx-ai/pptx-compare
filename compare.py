@@ -10,6 +10,7 @@ from pathlib import Path
 import posixpath
 import re
 import sys
+import unicodedata
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, BadZipFile
@@ -204,8 +205,18 @@ def coords(box):
     return '、'.join(f'{v/36000:.5f}'.rstrip('0').rstrip('.') for v in box) if box is not None else '未知'
 
 
+# Compare tokens, never floating-point values. Keep signs, currencies and ratio punctuation.
+QUANTITY = re.compile(r"(?:(?:[+±−(–-]|(?:[¥$€£₩₹₽¢₫₺₿]|US\$|HK\$|USD|CNY|RMB|EUR|GBP|JPY|HKD|CAD|AUD|人民币|美元|欧元|港币|日元|英镑))\s*){0,3}(?:\d+(?:[.,:/]\d+)*|[.,]\d+)(?:[eE][+−-]?\d+)?(?:\s*(?:[%‰‱]|个百分点|万亿|百万|千万|千|万|亿|[kmb](?![a-z])|元|块|(?:[¥$€£₩₹₽¢₫₺₿]|US\$|HK\$|USD|CNY|RMB|EUR|GBP|JPY|HKD|CAD|AUD|人民币|美元|欧元|港币|日元|英镑))){0,3}", re.IGNORECASE)
+
+
+def quantities(value):
+    normalized = unicodedata.normalize("NFKC", value)
+    return [re.sub(r"\s+", "", token) for token in QUANTITY.findall(normalized)]
+
+
 def changes(a,b,moved,planned,sizes):
     issues, expected, marks, textboxes = [], [], set(), []
+    numeric_change = False
     for label,s in [('原版',a),('改版',b)]:
         if s:
             issues.extend(label+' · '+w for w in dict.fromkeys(s.warnings))
@@ -238,8 +249,9 @@ def changes(a,b,moved,planned,sizes):
             if x.kind != y.kind:
                 issues.append(prefix+'元素类型变化')
             if x.text != y.text:
-                is_expected = planned and x.kind==y.kind=='sp' and bool(x.text.strip() and y.text.strip())
-                digits = re.findall(r'\d+',x.text)!=re.findall(r'\d+',y.text)
+                digits = quantities(x.text) != quantities(y.text)
+                numeric_change |= digits
+                is_expected = planned and not digits and x.kind==y.kind=='sp' and bool(x.text.strip() and y.text.strip())
                 message = prefix+('数字' if digits else '文字')+f'　「{x.text}」 → 「{y.text}」'
                 (expected if is_expected else issues).append(message)
                 if x.box and x.box==y.box and sizes[0]==sizes[1]:
@@ -258,6 +270,8 @@ def changes(a,b,moved,planned,sizes):
                 issues.append(prefix+'样式或其他属性变化，需目视核对')
         if len(issues)+len(expected)>start:
             marks.add(k)
+    if planned and not expected and not numeric_change:
+        issues.append('声明了改字，未找到可对应的文字替换')
     return issues,expected,marks,textboxes
 
 
@@ -382,8 +396,6 @@ def report(old,new,sizes,expect,images,names,shared_changed):
         moved = a and b and any(c and d and (c.n-a.n)*(d.n-b.n)<0 for c,d in pairs)
         planned = a and a.n in expect
         issues,expected,marks,boxes = changes(a,b,moved,planned,sizes)
-        if planned and not expected:
-            issues.append('声明了改字，未找到可对应的文字替换')
         if images:
             pics = [read_png(paths[s.n],size) if s else None
                     for paths,s,size in zip(images,(a,b),sizes)]
@@ -420,7 +432,7 @@ def report(old,new,sizes,expect,images,names,shared_changed):
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>幻灯片对照 · {headline}</title><style>{CSS}</style>
 <main id="top"><header><small>幻灯片对照　 /　 {esc(names[0])} ({len(old)} 页) → {esc(names[1])} ({len(new)} 页)</small>
-<h1>{headline}</h1><b>{msg}</b><p>允许改字的原页码　{declared}。{mode}</p>
+<h1>{headline}</h1><b>{msg}</b><p>计划改字的原页码　{declared}。数字变化仍需复核。{mode}</p>
 <nav>{''.join(r[1] for r in rows)}</nav>
 <small>优先展示需复核页。页面按内容和页面 ID 配对，重复页或重新生成的文件可能配错。结果不能替代 PowerPoint 实机检查。</small></header>
 {''.join(r[2] for r in sorted(rows,key=lambda r:not r[0]))}
@@ -432,7 +444,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('before',type=Path)
     ap.add_argument('after',type=Path)
-    ap.add_argument('--expect-text',metavar='1,3',help='Original pages with expected text replacements')
+    ap.add_argument('--expect-text',metavar='1,3',help='Original pages with expected wording edits. Numeric changes still require review.')
     ap.add_argument('--png',nargs=2,metavar=('BEFORE_DIR','AFTER_DIR'),type=Path,help='Two sets of trusted local numbered PNGs')
     ap.add_argument('-o','--output',type=Path,default=Path('comparison.html'))
     args = ap.parse_args()

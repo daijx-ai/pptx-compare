@@ -70,3 +70,8 @@ html[lang=en] #frames.wipe #handle:after{content:"Drag to compare"}
 @media(max-width:620px){#frames.wipe #handle:after{font-size:10px;top:calc(50% + 20px)}}
 #kind{font-size:13px;color:#46615c}
 @media(max-width:780px){#kind{display:none}}
+
+#details button.numeric{background:#fff0e9;border-color:#e59880;font-weight:700}
+#stage{flex-direction:column}
+#approx{width:100%;display:block;text-align:center;background:#733014;color:#fff;font-size:13px;line-height:26px;font-weight:650;pointer-events:none}
+@media(max-width:620px){#approx{font-size:11px}}
