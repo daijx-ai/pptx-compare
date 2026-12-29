@@ -34,9 +34,9 @@ def xml(z, key):
     return ET.fromstring(raw)
 
 
-def relationships(z):
+def relationships(z, keys):
     tables = {}
-    for k in z.namelist():
+    for k in keys:
         if not k.lower().endswith('.rels'):
             continue
         folder, name = posixpath.split(k)
@@ -148,7 +148,7 @@ class Slide:
         return tuple((s.kind, s.text, s.box, s.images, s.style) for s in self.parts.values()), self.background, self.background_images
 
 
-def read_slide(z, rels, key, n, sid, media):
+def read_slide(z, rels, key, n, sid, media, names):
     root = xml(z, key)
     tree = root.find(P+'cSld/'+P+'spTree')
     require(root.tag == P+'sld' and tree is not None, '无法解析幻灯片')
@@ -191,7 +191,7 @@ def read_slide(z, rels, key, n, sid, media):
                 warnings.append('复杂对象仅检查外框和直接文字')
             else:
                 path = refs.get(link.get(R+'id'))
-                if path and path.startswith('ppt/charts/') and path in z.namelist():
+                if path and path.startswith('ppt/charts/') and path in names:
                     chart = chart_points(xml(z,path))
                 if not chart:
                     warnings.append(f'{name} 图表缓存缺失或不完整，无法核对数据')
@@ -212,12 +212,13 @@ def read_deck(path):
             '需要本地 PPTX 文件，上限 128 MiB')
     with ZipFile(path) as z:
         keys = z.namelist()
-        require(len(keys) == len(set(keys)) <= 6000 and sum(x.file_size for x in z.infolist()) <= 256*M,
+        names = set(keys)
+        require(len(keys) == len(names) <= 6000 and sum(x.file_size for x in z.infolist()) <= 256*M,
                 '文件过大或包含重复条目')
         require(not any(re.search('vba|activex|embeddings/', k, re.I) for k in keys)
                 and 'macroenabled' not in ET.tostring(xml(z, '[Content_Types].xml'),encoding='unicode').lower(),
                 '不支持宏、ActiveX 或嵌入对象（含 Excel），未读取工作簿')
-        rels = relationships(z)
+        rels = relationships(z, keys)
         main = 'ppt/presentation.xml'
         deck = xml(z, main)
         size = deck.find(P+'sldSz')
@@ -229,7 +230,7 @@ def read_deck(path):
             sid, key = el.attrib['id'], rels[main][el.attrib[R+'id']]
             require(n<=120 and key not in seen and sid not in seen, '超过 120 页或页面标识重复')
             seen.update((sid,key))
-            slides.append(read_slide(z,rels,key,n,sid,media))
+            slides.append(read_slide(z,rels,key,n,sid,media,names))
         require(slides,'没有可识别的幻灯片')
         shared = {k:sha256(z.read(k)).digest() for k in keys
                   if k.startswith(('ppt/slideLayouts/', 'ppt/slideMasters/', 'ppt/theme/')) and not k.endswith('/')}

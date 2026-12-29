@@ -85,3 +85,62 @@ with TemporaryDirectory() as d:
         for key in src.namelist():out.writestr(key,src.read(key))
         out.writestr('ppt/embeddings/book.xlsx',b'blocked')
     verify('cached0','embedded',2,'未读取工作簿')
+
+# Reuse one ordered ZIP directory without weakening chart failures or ZIP checks.
+import importlib.util,warnings
+spec=importlib.util.spec_from_file_location('checked_compare',Path('compare.py'))
+compare=importlib.util.module_from_spec(spec)
+sys.modules[spec.name]=compare
+spec.loader.exec_module(compare)
+with TemporaryDirectory() as d:
+    folder=Path(d)
+    source=folder/'cached0.pptx'
+    source.write_bytes(base64.b64decode(examples['cached0']))
+    calls=[]
+    class CountedZip(ZipFile):
+        def namelist(self):
+            calls.append(1)
+            return super().namelist()
+    compare.ZipFile=CountedZip
+    try:
+        original=compare.read_deck(source)
+    finally:
+        compare.ZipFile=ZipFile
+    assert len(calls)==1,'read_deck must enumerate the ZIP directory only once'
+    assert any(part.chart for slide in original[0] for part in slide.parts.values())
+    chart='ppt/charts/chart1.xml'
+    rels='ppt/slides/_rels/slide1.xml.rels'
+    with ZipFile(source) as z:
+        members=[(info,z.read(info)) for info in z.infolist()]
+        raw_rels=z.read(rels)
+    def rebuilt(name,change=lambda key,raw:raw,extra=(),first=False):
+        path=folder/(name+'.pptx')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with ZipFile(path,'w') as z:
+                if first:
+                    for key,raw in extra:z.writestr(key,raw)
+                for info,raw in members:
+                    raw=change(info.filename,raw)
+                    if raw is not None:z.writestr(info,raw)
+                if not first:
+                    for key,raw in extra:z.writestr(key,raw)
+        return path
+    missing=rebuilt('missing',lambda key,raw:None if key==chart else raw)
+    verify('missing','missing',1,'图表缓存缺失或不完整')
+    outside=rebuilt('outside',lambda key,raw:raw.replace(b'/ppt/charts/',b'/ppt/other/') if key==rels else raw)
+    verify('outside','outside',1,'图表缓存缺失或不完整')
+    rebuilt('malformed',lambda key,raw:b'<broken' if key==chart else raw)
+    verify('cached0','malformed',2,'比较未完成')
+    rebuilt('large-xml',lambda key,raw:b' '*(8*1024*1024+1) if key==chart else raw)
+    verify('cached0','large-xml',2,'XML 超过 8 MiB')
+    rebuilt('duplicate',extra=[(chart,b'<duplicate/>')])
+    verify('cached0','duplicate',2,'文件过大或包含重复条目')
+    rebuilt('too-many',extra=[(f'customXml/item{i}.xml',b'<unused/>') for i in range(6001-len(members))])
+    verify('cached0','too-many',2,'文件过大或包含重复条目')
+    # Distinct .rels member names can map to one table: preserve ZIP order.
+    replacement=[('ppt/slides/other/slide1.xml.rels',raw_rels.replace(b'/ppt/charts/',b'/ppt/other/'))]
+    late=rebuilt('late-rels',extra=replacement)
+    early=rebuilt('early-rels',extra=replacement,first=True)
+    assert any(part.chart is None and part.kind=='graphicFrame' for slide in compare.read_deck(late)[0] for part in slide.parts.values())
+    assert compare.read_deck(early)==original
